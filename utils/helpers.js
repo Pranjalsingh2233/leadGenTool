@@ -1,6 +1,7 @@
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-const formatTimetable = (timetable = {}) => {
+const formatTimetable = (timetable) => {
+    if (!timetable || typeof timetable !== "object") return null;
     const days = [
         "monday",
         "tuesday",
@@ -13,13 +14,13 @@ const formatTimetable = (timetable = {}) => {
     const result = {};
     for (const day of days) {
         const slots = timetable[day];
-        if (!slots || slots.length === 0) {
+        if (!slots || !Array.isArray(slots) || slots.length === 0) {
             result[day] = "Closed";
         } else {
             result[day] = slots
                 .map(({ open, close }) => {
-                    const fmt = ({ hour, minute }) =>
-                        `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+                    const fmt = ({ hour, minute } = {}) =>
+                        `${String(hour ?? 0).padStart(2, "0")}:${String(minute ?? 0).padStart(2, "0")}`;
                     return `${fmt(open)} – ${fmt(close)}`;
                 })
                 .join(", ");
@@ -29,12 +30,16 @@ const formatTimetable = (timetable = {}) => {
 }
 
 
-const parseContactInfo = (contactInfo = []) => {
+const parseContactInfo = (contactInfo) => {
     const phones = [];
     const emails = [];
+    if (!Array.isArray(contactInfo)) {
+        return { phones, emails };
+    }
     for (const entry of contactInfo) {
-        if (entry.type === "telephone") phones.push(entry.value);
-        if (entry.type === "mail") emails.push(entry.value);
+        if (!entry) continue;
+        if (entry.type === "telephone" && entry.value) phones.push(entry.value);
+        if (entry.type === "mail" && entry.value) emails.push(entry.value);
     }
     return { phones: [...new Set(phones)], emails: [...new Set(emails)] };
 }

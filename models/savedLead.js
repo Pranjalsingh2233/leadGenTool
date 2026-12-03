@@ -50,6 +50,8 @@ const savedLeadSchema = new mongoose.Schema(
 
 // Prevent the same business from being saved twice by the same user
 savedLeadSchema.index({ business: 1, user: 1 }, { unique: true });
+// Speed up filtering saved leads by user + listId
+savedLeadSchema.index({ user: 1, listIds: 1 });
 
 const Lead = mongoose.models.Lead || mongoose.model("Lead", savedLeadSchema);
 
