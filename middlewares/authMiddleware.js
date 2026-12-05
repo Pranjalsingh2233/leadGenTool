@@ -41,6 +41,7 @@ module.exports.userVerification = (req, res) => {
                 credits: user.credits,
                 plan: user.plan,
                 planCreditsLimit: user.planCreditsLimit,
+                emailVerifiedAt: user.emailVerifiedAt ?? null,
               },
             });
           }
@@ -61,6 +62,7 @@ module.exports.userVerification = (req, res) => {
             credits: user.credits,
             plan: user.plan,
             planCreditsLimit: user.planCreditsLimit,
+            emailVerifiedAt: user.emailVerifiedAt ?? null,
           },
         });
       else return res.status(404).json({ success: false });

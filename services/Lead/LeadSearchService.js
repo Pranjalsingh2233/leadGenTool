@@ -24,8 +24,10 @@ const searchLeadsService = async (
     throw new ExpressError(400, "keyword and location are required");
   }
 
+  const safeLimit = Math.min(500, Math.max(1, Number(limit) || 10));
+
   // 1 credit per 25 leads requested (minimum 1 credit per search)
-  const creditsRequired = Math.max(1, Math.ceil(Number(limit) / 25));
+  const creditsRequired = Math.max(1, Math.ceil(safeLimit / 25));
 
   if ((user.credits ?? 0) < creditsRequired) {
     throw new ExpressError(
@@ -34,7 +36,14 @@ const searchLeadsService = async (
     );
   }
 
-  const { lat, lon, radius } = await getGeocodeAddress(location);
+  const geo = await getGeocodeAddress(location);
+  if (!geo || !geo.lat || !geo.lon) {
+    throw new ExpressError(
+      400,
+      `Could not geocode location "${location}". Please try another state or country.`
+    );
+  }
+  const { lat, lon, radius } = geo;
 
   const payload = [
     {
@@ -45,7 +54,7 @@ const searchLeadsService = async (
       is_claimed: isClaimed ?? true,
       ...(minRating > 0 && { filters: [["rating.value", ">", minRating]] }),
       order_by: [orderBy],
-      limit,
+      limit: safeLimit,
     },
   ];
 

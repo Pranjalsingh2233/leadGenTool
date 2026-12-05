@@ -1,4 +1,5 @@
 const axios = require('axios');
+const logger = require('./logger');
 
 const getCountriesFromAPI = async () => {
     try {
@@ -44,17 +45,35 @@ const getGeocodingFromMapbox = async (location) => {
     }
 };
 
-const getGeocodeAddress = async function (address) {
+const queryNominatim = async (query) => {
     const baseUrl = "https://nominatim.openstreetmap.org/search";
     const params = new URLSearchParams({
         addressdetails: "1",
-        q: address,
+        q: query,
         format: "jsonv2",
         limit: "1",
     });
 
+    const { data } = await axios.get(`${baseUrl}?${params}`, {
+        headers: {
+            "User-Agent": "LeadGenPro/1.0 (lead-search-geocoder)",
+        },
+        timeout: 10000,
+    });
+
+    return Array.isArray(data) && data.length > 0 ? data[0] : null;
+};
+
+const getGeocodeAddress = async function (address) {
+    if (!address || !String(address).trim()) {
+        return null;
+    }
+
     const radiusMap = {
+        country: 500,
         state: 50,
+        region: 50,
+        province: 50,
         county: 30,
         city: 15,
         town: 8,
@@ -62,23 +81,50 @@ const getGeocodeAddress = async function (address) {
         village: 4,
         suburb: 4,
         neighbourhood: 1.5,
-        road: 0.5
+        road: 0.5,
     };
 
     try {
-        const { data } = await axios.get(`${baseUrl}?${params}`, {
-            headers: {
-                "User-Agent": "MyGeocoderApp/1.0 ",
-            },
-        });
+        let match = await queryNominatim(String(address).trim());
 
-        const { lat, lon, type } = data[0];
+        // Fallback 1: if "State, Country" had no exact match, try stripped parentheses or just the country part
+        if (!match && String(address).includes(",")) {
+            const parts = String(address)
+                .split(",")
+                .map((p) => p.replace(/\([^)]*\)/g, "").trim())
+                .filter(Boolean);
+            if (parts.length > 1) {
+                match = await queryNominatim(parts.join(", "));
+                if (!match) {
+                    match = await queryNominatim(parts[parts.length - 1]);
+                }
+            }
+        } else if (!match && /\([^)]*\)/.test(String(address))) {
+            const cleaned = String(address).replace(/\([^)]*\)/g, "").trim();
+            if (cleaned) {
+                match = await queryNominatim(cleaned);
+            }
+        }
 
-        const radius = radiusMap[type] || 1000;
+        // Fallback 2: Mapbox if configured
+        if (!match && process.env.MAPBOX_ACCESS_TOKEN) {
+            const mb = await getGeocodingFromMapbox(address);
+            if (mb) {
+                return { lat: mb.latitude, lon: mb.longitude, radius: 50 };
+            }
+        }
 
-        return { lat, lon, radius };
+        if (!match || !match.lat || !match.lon) {
+            return null;
+        }
+
+        const placeType = match.addresstype || match.type;
+        const radius = radiusMap[placeType] || 100;
+
+        return { lat: match.lat, lon: match.lon, radius };
     } catch (error) {
-        console.error("Error during geocoding:", error.message);
+        logger.error("Error during geocoding:", error.message);
+        return null;
     }
 };
 
