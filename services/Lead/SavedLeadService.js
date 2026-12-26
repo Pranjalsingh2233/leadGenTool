@@ -37,70 +37,120 @@ const saveLeadsService = async (userId, { businesses, listId, listIds }) => {
     validListIds = ownedLists.map((l) => l._id);
   }
 
-  const results = [];
+  // Deduplicate incoming businesses in memory so bulkWrite doesn't duplicate ops
+  const uniqueMap = new Map();
+  businesses.forEach((b, idx) => {
+    const key = b.cid
+      ? `cid:${b.cid}`
+      : b.placeId
+      ? `placeId:${b.placeId}`
+      : `fallback:${b.name || "Unknown"}::${b.addressDetails?.city || idx}`;
+    if (!uniqueMap.has(key)) {
+      uniqueMap.set(key, b);
+    }
+  });
 
-  for (const b of businesses) {
+  const uniqueBusinesses = Array.from(uniqueMap.values());
+  const nowTs = Date.now();
+  const businessFilters = [];
+  const businessOps = [];
+
+  uniqueBusinesses.forEach((b, idx) => {
     const filter = b.cid
       ? { "customFields.cid": b.cid }
-      : { "customFields.placeId": b.placeId };
+      : b.placeId
+      ? { "customFields.placeId": b.placeId }
+      : { name: b.name || "Unknown", "address.city": b.addressDetails?.city || "" };
 
     const businessName = b.name || "Unknown";
-    const slug = `${businessName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}-${Date.now()}`;
+    const baseSlug = businessName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/(^-|-$)/g, "");
+    const uniqueSuffix = b.cid || b.placeId || `${nowTs}-${idx}`;
+    const slug = `${baseSlug || "business"}-${uniqueSuffix}`.toLowerCase();
 
-    const businessDoc = await Business.findOneAndUpdate(
-      filter,
-      {
-        $setOnInsert: {
-          name: businessName,
-          slug,
-          description: b.description || "",
-          industry: b.category || "",
-          email: b.emails?.[0] || "",
-          phone: b.phone || "",
-          website: b.website || "",
-          logo: b.logo || "",
-          address: {
-            street: b.addressDetails?.street || "",
-            city: b.addressDetails?.city || "",
-            state: b.addressDetails?.region || "",
-            country: b.addressDetails?.countryCode || "",
-            postalCode: b.addressDetails?.zip || "",
+    businessFilters.push(filter);
+    businessOps.push({
+      updateOne: {
+        filter,
+        update: {
+          $setOnInsert: {
+            name: businessName,
+            slug,
+            description: b.description || "",
+            industry: b.category || "",
+            email: b.emails?.[0] || "",
+            phone: b.phone || "",
+            website: b.website || "",
+            logo: b.logo || "",
+            address: {
+              street: b.addressDetails?.street || "",
+              city: b.addressDetails?.city || "",
+              state: b.addressDetails?.region || "",
+              country: b.addressDetails?.countryCode || "",
+              postalCode: b.addressDetails?.zip || "",
+            },
+            customFields: {
+              cid: b.cid || "",
+              placeId: b.placeId || "",
+              googleMapsUrl: b.googleMapsUrl || "",
+              mainImage: b.mainImage || "",
+              ratingValue: String(b.rating?.value ?? ""),
+              totalReviews: String(b.rating?.totalReviews ?? ""),
+              currentStatus: b.currentStatus || "",
+            },
           },
-          customFields: new Map([
-            ["cid", b.cid || ""],
-            ["placeId", b.placeId || ""],
-            ["googleMapsUrl", b.googleMapsUrl || ""],
-            ["mainImage", b.mainImage || ""],
-            ["ratingValue", String(b.rating?.value ?? "")],
-            ["totalReviews", String(b.rating?.totalReviews ?? "")],
-            ["currentStatus", b.currentStatus || ""],
-          ]),
         },
+        upsert: true,
       },
-      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
-    );
-
-    const leadUpdate = {
-      $setOnInsert: { business: businessDoc._id, user: userId },
-    };
-    if (validListIds.length > 0) {
-      leadUpdate.$addToSet = { listIds: { $each: validListIds } };
-    }
-
-    const savedLead = await Lead.findOneAndUpdate(
-      { business: businessDoc._id, user: userId },
-      leadUpdate,
-      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
-    );
-
-    results.push({
-      businessId: businessDoc._id,
-      savedLeadId: savedLead._id,
-      name: businessDoc.name,
-      status: savedLead.status,
-      listIds: savedLead.listIds,
     });
+  });
+
+  if (businessOps.length > 0) {
+    await Business.bulkWrite(businessOps, { ordered: false });
   }
+
+  const businessDocs = await Business.find({ $or: businessFilters })
+    .select("_id name")
+    .lean();
+
+  if (businessDocs.length === 0) {
+    return { savedCount: 0, leads: [] };
+  }
+
+  const leadOps = businessDocs.map((doc) => ({
+    updateOne: {
+      filter: { business: doc._id, user: userId },
+      update: {
+        $setOnInsert: { business: doc._id, user: userId },
+        ...(validListIds.length > 0 && {
+          $addToSet: { listIds: { $each: validListIds } },
+        }),
+      },
+      upsert: true,
+    },
+  }));
+
+  await Lead.bulkWrite(leadOps, { ordered: false });
+
+  const businessIds = businessDocs.map((d) => d._id);
+  const nameByBizId = new Map(businessDocs.map((d) => [String(d._id), d.name]));
+
+  const savedLeads = await Lead.find({
+    user: userId,
+    business: { $in: businessIds },
+  })
+    .select("_id business status listIds")
+    .lean();
+
+  const results = savedLeads.map((savedLead) => ({
+    businessId: savedLead.business,
+    savedLeadId: savedLead._id,
+    name: nameByBizId.get(String(savedLead.business)) || "Unknown",
+    status: savedLead.status,
+    listIds: savedLead.listIds,
+  }));
 
   return {
     savedCount: results.length,

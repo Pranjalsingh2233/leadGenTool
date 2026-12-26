@@ -45,7 +45,7 @@ const getGeocodingFromMapbox = async (location) => {
     }
 };
 
-const queryNominatim = async (query) => {
+const queryNominatim = async (query, countryCode = "") => {
     const baseUrl = "https://nominatim.openstreetmap.org/search";
     const params = new URLSearchParams({
         addressdetails: "1",
@@ -53,6 +53,9 @@ const queryNominatim = async (query) => {
         format: "jsonv2",
         limit: "1",
     });
+    if (countryCode) {
+        params.set("countrycodes", String(countryCode).trim().toLowerCase());
+    }
 
     const { data } = await axios.get(`${baseUrl}?${params}`, {
         headers: {
@@ -64,7 +67,16 @@ const queryNominatim = async (query) => {
     return Array.isArray(data) && data.length > 0 ? data[0] : null;
 };
 
-const getGeocodeAddress = async function (address) {
+const ADMIN_SUFFIX_REGEX = /\b(division|district|subdistrict|sub-district|tehsil|taluka|taluk|mandal|block|municipality|metropolitan area|urban area)\b/gi;
+
+const cleanSegment = (segment) =>
+    String(segment)
+        .replace(/\([^)]*\)/g, "")
+        .replace(ADMIN_SUFFIX_REGEX, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+const getGeocodeAddress = async function (address, countryCode = "") {
     if (!address || !String(address).trim()) {
         return null;
     }
@@ -74,7 +86,10 @@ const getGeocodeAddress = async function (address) {
         state: 50,
         region: 50,
         province: 50,
+        state_district: 30,
+        district: 30,
         county: 30,
+        municipality: 20,
         city: 15,
         town: 8,
         borough: 8,
@@ -84,33 +99,43 @@ const getGeocodeAddress = async function (address) {
         road: 0.5,
     };
 
-    try {
-        let match = await queryNominatim(String(address).trim());
+    const rawAddress = String(address).trim();
+    const rawParts = rawAddress
+        .split(",")
+        .map((p) => p.trim())
+        .filter(Boolean);
+    const cleanedParts = rawParts.map(cleanSegment).filter(Boolean);
 
-        // Fallback 1: if "State, Country" had no exact match, try stripped parentheses or just the country part
-        if (!match && String(address).includes(",")) {
-            const parts = String(address)
-                .split(",")
-                .map((p) => p.replace(/\([^)]*\)/g, "").trim())
-                .filter(Boolean);
-            if (parts.length > 1) {
-                match = await queryNominatim(parts.join(", "));
-                if (!match) {
-                    match = await queryNominatim(parts[parts.length - 1]);
-                }
-            }
-        } else if (!match && /\([^)]*\)/.test(String(address))) {
-            const cleaned = String(address).replace(/\([^)]*\)/g, "").trim();
-            if (cleaned) {
-                match = await queryNominatim(cleaned);
+    try {
+        // 1. Try cleaned hierarchy first if suffixes like "Division" were stripped, else raw address
+        const cleanedQuery = cleanedParts.join(", ");
+        let match = null;
+
+        if (cleanedQuery && cleanedQuery.toLowerCase() !== rawAddress.toLowerCase()) {
+            match = await queryNominatim(cleanedQuery, countryCode);
+        }
+
+        // 2. Fallback to exact raw query
+        if (!match) {
+            match = await queryNominatim(rawAddress, countryCode);
+        }
+
+        // 3. If 3+ parts (e.g. "Local Area, State, Country"), try "Local Area, Country" before trying "State, Country"
+        if (!match && cleanedParts.length >= 3) {
+            match = await queryNominatim(
+                `${cleanedParts[0]}, ${cleanedParts[cleanedParts.length - 1]}`,
+                countryCode
+            );
+            if (!match) {
+                match = await queryNominatim(cleanedParts.slice(1).join(", "), countryCode);
             }
         }
 
-        // Fallback 2: Mapbox if configured
+        // 4. Fallback to Mapbox if configured (never silently fall back to whole country for a city/state query)
         if (!match && process.env.MAPBOX_ACCESS_TOKEN) {
-            const mb = await getGeocodingFromMapbox(address);
+            const mb = await getGeocodingFromMapbox(cleanedQuery || rawAddress);
             if (mb) {
-                return { lat: mb.latitude, lon: mb.longitude, radius: 50 };
+                return { lat: mb.latitude, lon: mb.longitude, radius: rawParts.length > 1 ? 25 : 500 };
             }
         }
 
@@ -119,7 +144,8 @@ const getGeocodeAddress = async function (address) {
         }
 
         const placeType = match.addresstype || match.type;
-        const radius = radiusMap[placeType] || 100;
+        const defaultRadius = rawParts.length > 1 ? 25 : 500;
+        const radius = radiusMap[placeType] || defaultRadius;
 
         return { lat: match.lat, lon: match.lon, radius };
     } catch (error) {
