@@ -16,10 +16,30 @@ async function main() {
   await mongoose.connect(process.env.MONGO_URI);
 }
 
+const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:3000")
+  .split(",")
+  .map((url) => url.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
 app.set("trust proxy", 1);
-app.use(cors({ credentials: true, origin: true }));
+app.use(
+  cors({
+    credentials: true,
+    origin(origin, callback) {
+      // Allow non-browser clients (health monitors, curl, server-to-server)
+      if (!origin) return callback(null, true);
+      const normalizedOrigin = origin.trim().replace(/\/+$/, "");
+      return callback(null, allowedOrigins.includes(normalizedOrigin));
+    },
+  })
+);
 app.use(cookie());
 app.use(express.json({ limit: "10mb" }));
+
+// ── Health Monitor Endpoints (before rate limiters) ───────────────────────────
+app.get(["/health", "/api/health"], (req, res) => {
+  res.status(200).json({ status: "ok" });
+});
 
 // ── Rate Limiters ─────────────────────────────────────────────────────────────
 const apiLimiter = rateLimit({

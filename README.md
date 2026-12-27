@@ -84,6 +84,7 @@ Create `.env` in the `backend/` root:
 PORT=8080
 MONGO_URI=mongodb://127.0.0.1:27017/leadgen
 TOKEN_KEY=your_jwt_secret_key
+FRONTEND_URL=http://localhost:3000
 
 # DataForSEO Credentials
 DATAFORSEO_LOGIN=your_dataforseo_login
@@ -116,6 +117,11 @@ The server starts on `http://localhost:8080`.
 ---
 
 ## API Reference
+
+### Health Monitoring
+| Method | Endpoint | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/health` / `/api/health` | Public | Uptime monitor endpoint returning `{ "status": "ok" }` (`200`) |
 
 ### Auth & Usage (`/api/user`)
 | Method | Endpoint | Auth | Description |
